@@ -344,3 +344,22 @@ def claude_deferred_tools(transcript_path):
         names.update(n for n in (att.get("addedNames") or []) if isinstance(n, str))
         names.difference_update(n for n in (att.get("removedNames") or []) if isinstance(n, str))
     return names
+
+
+def claude_loaded_tools(transcript_path):
+    """Tool names the session sent in full, schema and all (`api-request-shape` records).
+
+    These are what a session pays for on every request, and the agent's own host adds some a
+    headless probe never sees -- the desktop app's session, browser and remote-environment tools
+    run to ~30k tokens. Without them in the catalog, pruning could not leave them out."""
+    names = set()
+    for line in _lines(transcript_path):
+        if '"api-request-shape"' not in line:
+            continue
+        try:
+            tools = (json.loads(line).get("shape") or {}).get("tools") or []
+        except ValueError:
+            continue
+        names.update(t["name"] for t in tools
+                     if isinstance(t, dict) and isinstance(t.get("name"), str))
+    return names

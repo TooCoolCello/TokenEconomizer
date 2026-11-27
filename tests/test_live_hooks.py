@@ -585,6 +585,26 @@ def _prompts(env, repo, tmp_path, sid, n):
     run_session(env, repo, sid, t)
 
 
+def test_a_tool_only_the_desktop_app_loads_is_proposed_once_unused(env, repo, tmp_path):
+    """The probe is a headless CLI and never sees the tools the desktop app adds (its remote
+    environment tools alone are ~20k tokens on every request); the request shape a session
+    recorded is where they show up, and the same evidence then decides."""
+    env = dict(env, TE_TOOLPRUNE="propose")
+    _catalog(env, ["Bash", "Read"])
+    remote = "mcp__claude-code-remote__create_environment"
+    shape = {"type": "api-request-shape", "shape": {"system": [], "tools": [
+        {"name": n} for n in ("Bash", "Read", "PowerShell", "DeferredToolPlaceholder", remote)]}}
+    for sid, n in (("d1", 10), ("d2", 1)):
+        t = write_session(str(tmp_path / f"{sid}.jsonl"),
+                          [(f"prompt {k}", [("Bash", {"command": "ls"}, "a.py", False)]
+                            if k == 0 else []) for k in range(n)])
+        with open(t, "a") as fh:
+            fh.write(json.dumps(shape) + "\n")
+        run_session(env, repo, sid, t)
+    # the protected work surface and the deferred-tool placeholder are never proposed
+    assert store_for(env, repo).read("untool.json")["proposal"] == [remote]
+
+
 def _another_repo(tmp_path, name):
     r = tmp_path / name
     (r / ".git").mkdir(parents=True)

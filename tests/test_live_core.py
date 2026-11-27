@@ -163,6 +163,19 @@ def test_deferred_tools_are_read_from_attachments(tmp_path):
     assert trace.claude_deferred_tools(p) == {"CronCreate"}
 
 
+def test_loaded_tools_are_read_from_the_request_shape(tmp_path):
+    """What the host sends in full -- the desktop app adds its own tools a headless probe never
+    sees -- is recorded as `api-request-shape`; every shape in a session counts."""
+    p = str(tmp_path / "t.jsonl")
+    with open(p, "w") as fh:
+        for tools in (["Bash", "mcp__claude-code-remote__create_environment"], ["Artifact"]):
+            fh.write(json.dumps({"type": "api-request-shape", "shape": {
+                "system": [], "tools": [{"name": n, "input_schema": {}} for n in tools]}}) + "\n")
+        fh.write("not json\n")
+    assert trace.claude_loaded_tools(p) == {
+        "Bash", "Artifact", "mcp__claude-code-remote__create_environment"}
+
+
 # ---- Codex rollouts ---------------------------------------------------------------------------
 def _rollout(path):
     recs = [

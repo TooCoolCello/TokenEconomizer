@@ -115,10 +115,13 @@ and date it was verified on; §5 says what has not been exercised.
   project's `.claude/settings.local.json`. A plugin's own `settings.json` cannot carry deny rules
   (only `agent` and `subagentStatusLine` take effect), which is why the deny-list writer edits the
   project-local file (by itself under `toolprune=auto`, on `toolprune apply` under `propose`).
-* An interactive transcript does not record the tool list a session loaded. Without a recorded
-  catalog, evidence pruning sees only the tools Claude Code defers (one listing line each) and
-  those a session used; `te toolprune refresh-catalog` records the always-loaded set, with no model
-  call.
+* Since 2.1.321 an interactive transcript records the request it sent (`api-request-shape`:
+  the system prompt and every tool loaded in full), and the catalog reads it. Before that, evidence
+  pruning saw only the tools Claude Code defers (one listing line each), those a session used, and
+  what `te toolprune refresh-catalog` records -- a headless probe, which never sees the tools the
+  desktop app adds. Those were most of what could be left out: in one repository's desktop
+  sessions, 66 tools never used came to ~39k tokens, the remote-environment tools alone ~21k
+  (2026-11-27, 41 sessions). `DeferredToolPlaceholder`, seen in the shape, is protected.
 * **A call that fails fires `PostToolUseFailure`, not `PostToolUse`** (verified on 2.1.299,
   2026-10-14): `{tool_name, tool_input, tool_use_id, error, is_interrupt, duration_ms}`, where
   `error` is the text the model saw (`"Exit code 2\nls: cannot access ..."`). Until the hook

@@ -17,7 +17,8 @@ from .catalog import (CODEX_DEFAULT_TOOL_CATALOG, catalog_sources, parse_catalog
                       parse_catalog_with_source, parse_tool_catalog, parse_tool_catalog_claude,
                       parse_tool_catalog_flat, parse_tool_names_copilot)
 from .claude import (claude_calls, claude_deferred_tools, claude_history_logs,
-                     claude_log_head, claude_project_folder, claude_projects_dir,
+                     claude_loaded_tools, claude_log_head, claude_project_folder,
+                     claude_projects_dir,
                      claude_prompt_count, claude_prompt_turns, claude_safe_session_id,
                      claude_session_usage, claude_subagent_files, claude_tool_usage,
                      claude_turn_answered, claude_turn_interrupted)
@@ -41,7 +42,8 @@ __all__ = [
     "CODEX_DEFAULT_TOOL_CATALOG", "catalog_sources", "parse_catalog", "parse_catalog_with_source",
     "parse_tool_catalog", "parse_tool_catalog_claude", "parse_tool_catalog_flat",
     "parse_tool_names_copilot",
-    "claude_calls", "claude_deferred_tools", "claude_history_logs", "claude_log_head",
+    "claude_calls", "claude_deferred_tools", "claude_history_logs", "claude_loaded_tools",
+    "claude_log_head",
     "claude_project_folder", "claude_projects_dir", "claude_prompt_count", "claude_prompt_turns",
     "claude_safe_session_id", "claude_session_usage", "claude_subagent_files",
     "claude_tool_usage", "claude_turn_answered", "claude_turn_interrupted",

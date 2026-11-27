@@ -35,11 +35,14 @@ from ..toolprune.tools import PROTECTED_TOOLS
 
 # Tools a person relies on in an interactive session, beyond the benchmark work surface.
 INTERACTIVE_PROTECTED = frozenset({
-    "Bash", "Read", "Edit", "MultiEdit", "Write", "Grep", "Glob", "LS", "NotebookRead",
+    "Bash", "PowerShell", "Read", "Edit", "MultiEdit", "Write", "Grep", "Glob", "LS",
+    "NotebookRead",
     "BashOutput", "KillShell", "KillBash",
     "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "TodoWrite",
     "TaskCreate", "TaskUpdate", "TaskGet", "TaskList", "TaskOutput", "TaskStop",
     "Agent", "Task", "Skill", "ToolSearch", "SlashCommand", "Monitor",
+    # How a session loads its deferred tools; it is seen in the request, never called.
+    "DeferredToolPlaceholder",
     # The web is never proposed. A run of self-contained tasks can leave it unused for long
     # stretches, and a person's next task may need it; a
     # deny list is easy to accept without reading. Untooling is for tools a repository's work
@@ -129,6 +132,7 @@ class LiveAdapter:
         observed = set(self.tool_usage(transcript))
         if self.host.name == "claude":
             observed |= trace.claude_deferred_tools(transcript)
+            observed |= trace.claude_loaded_tools(transcript)
         elif self.host.name == "copilot":
             # Some builds record the request's tool list in `session.usage_checkpoint`.
             observed |= set(trace.parse_tool_names_copilot(
