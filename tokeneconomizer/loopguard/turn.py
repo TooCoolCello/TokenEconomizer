@@ -1,12 +1,14 @@
 """`TurnGuard`: the loop guard for one prompt-turn, one tool call at a time.
 
 Each tool call arrives as a separate hook process, so the guard's state is on disk between
-calls (`to_dict` / `TurnGuard(data=...)`). Per call it folds the result into a `SpiralState`,
-checks the cumulative backstop, and asks `rules.assess_abort` (gate -> optional paid judge ->
-envelope fallback) whether the turn is stuck; the first stuck verdict is answered with a
-redirect, a later one with a stop verdict (which the plugin delivers as a notice to the person,
-never as a stop). After a redirect the per-segment state starts afresh, which is the agent's fair
-window to recover.
+calls (`to_dict` / `TurnGuard(data=...)`). Per call it folds the result into a `SpiralState` (what
+the judge's digest and the envelope read) and a `progress.ProgressTracker`, which decides: a turn
+is stuck when it stops making progress -- repeated failures, unchanged retries, re-reads -- never
+merely by running long (the call count is only a soft, high cap). When it is, an optional paid
+judge may still spare it. An episode of being stuck gets one redirect; a stop verdict (which the
+plugin delivers as a notice to the person, never as a stop) follows only when new failures push
+the score up again. Progress ends the episode. After a redirect the per-segment state starts
+afresh, which is the agent's fair window to recover.
 
   * The unit is a PROMPT-TURN (one user prompt to the agent's stop): in interactive use a person
     already splits work into short turns, and a whole session folded as one trajectory looks
@@ -21,7 +23,8 @@ import re
 import shlex
 import time
 
-from .rules import DEFAULT_THRESHOLDS, assess_abort, is_stuck, nudge_text
+from .progress import ProgressTracker
+from .rules import DEFAULT_THRESHOLDS
 from .shell_edits import fold_shell_edits, shell_edit_targets
 from .state import ERR_RE, SpiralState, canon_tool
 
@@ -164,6 +167,7 @@ class TurnGuard:
 
     JUDGE_BASE_GAP = 5
     JUDGE_MAX_GAP = 20
+    BACKSTOP_SCORE = 2.0      # this many times `stuck_score` acts whatever the judge says
     # A background verdict that never came back (its job died) stops blocking the next one
     # after this long; a side call is capped at 180 s.
     JUDGE_STALE_S = 300
@@ -191,6 +195,9 @@ class TurnGuard:
         self.verifications = int(d.get("verifications", 0))
         self.judge_pending = d.get("judge_pending") or None   # {"id", "since", "segment"}
         self.nudge_ready = d.get("nudge_ready") or None       # a redirect the judge wrote
+        self.progress = ProgressTracker(d.get("progress"))
+        self.episode_nudges = int(d.get("episode_nudges", 0))  # redirects in this episode
+        self.long_task = bool(d.get("long_task", False))      # opted out: watch, never warn
 
     def to_dict(self):
         return {"turn_key": self.turn_key, "st": state_to_dict(self.st),
@@ -203,7 +210,9 @@ class TurnGuard:
                 "writer_tokens": self.writer_tokens, "last_edit": self.last_edit,
                 "last_verify": self.last_verify, "last_verify_failed": self.last_verify_failed,
                 "edits": self.edits, "verifications": self.verifications,
-                "judge_pending": self.judge_pending, "nudge_ready": self.nudge_ready}
+                "judge_pending": self.judge_pending, "nudge_ready": self.nudge_ready,
+                "progress": self.progress.to_dict(), "episode_nudges": self.episode_nudges,
+                "long_task": self.long_task}
 
     # ---- outcome tracking for the ended-green proxy ----------------------------------
     def _track(self, name, args, result, exit_code, shell_edits=()):
@@ -252,6 +261,16 @@ class TurnGuard:
 
     def live_digest(self, digest):
         return (digest or "").replace(self._NOT_GREEN, self.verification_state())
+
+    def judge_digest(self):
+        """What the judge reads: the recent actions without the benchmark's turn-length framing
+        (an interactive turn outruns its repository's usual length all the time), how the last
+        verification went, and what the progress tracker counted."""
+        return (self.st.recent_digest() + "\n" + self.verification_state()
+                + "\nProgress counts files written or changed, commits, publishes and uploads, "
+                "passing tests or builds, and calls to new targets; a long turn, or one with no "
+                "tests to run, is not stuck by that alone. This turn: "
+                + self.progress.summary() + ".")
 
     # ---- the judge, rate-limited with backoff exactly as NudgeGuard._sampled_judge ----
     def _backoff(self, v):
@@ -305,10 +324,9 @@ class TurnGuard:
 
     # ---- one completed tool call ------------------------------------------------------
     def fold(self, name, args, result, exit_code=None, *, envelope=None, thr=None,
-             judge=None, nudge_budget=1):
-        """Fold one call; return None, ("nudge", reason) or ("abort", reason).
-
-        The body is `NudgeGuard.monitor` for a single completed call."""
+             judge=None, nudge_budget=1, act=True):
+        """Fold one call; return None, ("nudge", reason) or ("abort", reason). With `act`
+        false (a replay of an old session) it only records."""
         thr = thr or DEFAULT_THRESHOLDS
         cmd = (args or {}).get("command") if canon_tool(name) == "bash" else None
         shell_edits = shell_edit_targets(cmd) if cmd is not None else []
@@ -326,35 +344,44 @@ class TurnGuard:
         fold_shell_edits(self.whole, shell_edits)
         self.cum_turns += 1
         self._track(name, args, result, exit_code, shell_edits)
-        if self.aborted:
+        if self.progress.update(name, args or {}, result or "", failed, test_status=status,
+                                shell_edits=shell_edits):
+            self.episode_nudges = 0           # progress ends the episode
+        if self.aborted or not act or self.long_task:
             return None
-
-        backstop = thr.get("backstop_turns")
-        if backstop is None and envelope is not None:
-            backstop = envelope * thr["backstop_mult"]
-        if (backstop is not None and self.cum_turns >= backstop
-                and is_stuck(self.st, thr)):
-            # The ladder is nudge, THEN stop. On a benchmark the envelope was ~30 calls, so
-            # its 2.5x backstop lay well past the stuck rule's 20-call floor and the nudge came
-            # first. An interactive repository's envelope is ~4-10 calls: its backstop falls
-            # INSIDE that floor, so the moment a turn first counts as stuck the backstop has
-            # tripped too, and it would pre-empt every nudge. An unspent nudge goes first;
-            # after it, a fresh segment must be stuck again before the backstop stops it.
-            reason = f"cum-backstop:{self.cum_turns}>={backstop:.0f}t"
-            if self.nudges_done < nudge_budget:
-                return self._stop("nudge", reason, envelope)
-            return self._stop("abort", reason, envelope)
-
-        wired = None
-        if judge is not None:
+        p = self.progress
+        if self.episode_nudges and not p.new_failures:
+            return None                       # warned this episode: only new failures re-warn
+        if p.capped(thr):
+            # The one place length counts: very long, and no progress at all for a while. No
+            # judge -- it is the backstop a judge cannot talk the guard out of.
+            return self._warn(f"no-progress-cap:{p.calls_since_progress()} calls without "
+                              f"progress", envelope, nudge_budget)
+        score = p.score(thr)
+        if score < 1.0:
+            return None
+        reason = f"no-progress@{score:.2f}"
+        # The judge may spare a turn the score calls stuck, but not one at twice the score: the
+        # backstop it cannot veto (and what still acts while it is paused or never answers).
+        if judge is not None and score < self.BACKSTOP_SCORE:
             wired = self._background(judge) if hasattr(judge, "poll") else self._sampled(judge)
-        abort, reason = assess_abort(self.st, envelope=envelope, judge=wired, thr=thr)
-        if not abort:
-            if (thr.get("nudge_on_ambiguous") and reason == "judge-ambiguous-spared"
-                    and self.nudges_done < nudge_budget):
-                return self._stop("nudge", "ambiguous-past-envelope", envelope)
-            return None
-        if self.nudges_done < nudge_budget:
+            v = wired(self.judge_digest())
+            if not v:
+                return None                   # throttled, or its verdict is still out
+            conf = float(v.get("confidence", 0) or 0)
+            if v.get("stuck") is False or (v.get("stuck") and conf < thr["judge_confidence"]):
+                return None                   # the judge spares it
+            if v.get("stuck"):
+                reason += f"+judge@{conf:.2f}:{str(v.get('reason', ''))[:60]}"
+            # an ambiguous verdict leaves it to the score
+        return self._warn(reason, envelope, nudge_budget)
+
+    def _warn(self, reason, envelope, nudge_budget):
+        """`nudge_budget` redirects per episode (one by default), then one notice for the turn.
+        Each warning after an episode's first needs new failures since the last (`fold`)."""
+        self.progress.mark_warned()
+        if self.episode_nudges < nudge_budget:
+            self.episode_nudges += 1
             return self._stop("nudge", reason, envelope)
         return self._stop("abort", reason, envelope)
 
@@ -370,13 +397,13 @@ class TurnGuard:
     def nudge_body(self, envelope=None, writer=None):
         """The redirect text: the one a background judge already wrote with its verdict, else
         an LLM-written one when a writer is wired, else the count template
-        (`nudge_text`), which mirrors only the agent's own actions."""
+        (what the progress tracker counted), which mirrors only the agent's own actions."""
         if self.nudge_ready:
             text, self.nudge_ready = self.nudge_ready, None
             return text
         if writer is not None:
             try:
-                out = writer(self.live_digest(self.st.recent_digest(envelope=envelope)))
+                out = writer(self.judge_digest())
             except Exception:
                 out = None
             if out:
@@ -384,7 +411,11 @@ class TurnGuard:
                 text = (out.get("text") or "").strip()
                 if text:
                     return text
-        return nudge_text(self.st)
+        return (
+            "Process check (automated): this turn has stopped making progress ("
+            f"{self.progress.summary()}). Do NOT stop -- step back and try a MATERIALLY DIFFERENT "
+            "approach: re-read the failing output, consider a different cause than the one "
+            "you've been chasing, and check the new idea directly before retrying.")
 
     def after_nudge(self):
         """Start the post-nudge segment with a fresh state: `NudgeGuard.continuation`'s reset,

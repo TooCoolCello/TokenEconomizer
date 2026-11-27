@@ -760,17 +760,17 @@ def test_a_background_judge_starts_once_and_its_verdict_nudges_a_later_call():
     g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
     assert _spin(g, j, 10) == [None] * 10            # nothing is decided while it is out
     assert len(j.started) == 1                       # and no second job is started
-    assert "NOT green" not in j.started[0]
+    assert "NOT green" not in j.started[0] and "repeated failure" in j.started[0]
     j.verdict = {"stuck": True, "confidence": 0.9, "reason": "loop",
                  "_nudge": "Read the failing assertion before editing again."}
-    assert _spin(g, j, 1)[0] == ("nudge", "judge-stuck@0.90:loop")
+    assert _spin(g, j, 1)[0] == ("nudge", "no-progress@1.75+judge@0.90:loop")
     assert g.nudge_body(6.0) == "Read the failing assertion before editing again."
     assert g.nudge_body(6.0) != "Read the failing assertion before editing again."  # used once
 
 
 def test_a_productive_verdict_backs_the_judge_off():
     g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
-    _spin(g, j, 7)
+    _spin(g, j, 8)                                   # stuck by the score at call 8: asked
     j.verdict = {"stuck": False, "confidence": 0.8, "reason": "progress"}
     assert _spin(g, j, 1) == [None]
     assert g.judge_gap == g.JUDGE_BASE_GAP * 2 and g.judge_pending is None
@@ -778,10 +778,11 @@ def test_a_productive_verdict_backs_the_judge_off():
 
 def test_a_job_that_never_answers_stops_blocking_the_next_one():
     g, j = guard.TurnGuard(turn_key="t"), _BackgroundJudge()
-    _spin(g, j, 7)
+    _spin(g, j, 8)
     assert len(j.started) == 1 and g.judge_pending
     g.judge_pending["since"] = 0                     # its process died
-    _spin(g, j, g.judge_gap)                         # well before the backstop at 2.5x
+    g.judge_last -= g.judge_gap                      # and the rate limit has passed
+    assert _spin(g, j, 1) == [None]                  # before the backstop at twice the score
     assert len(j.started) == 2
 
 
@@ -1235,10 +1236,11 @@ def test_the_probe_counts_pytest_attempts_not_exit_codes():
         ['python -m unittest discover -s tests -p "test_*.py"'], 0)
 
 
-def test_a_small_envelopes_backstop_never_preempts_the_nudge():
-    """Interactive repositories learn envelopes of ~4-10 calls, so the hard backstop
-    (1.8-2.5x the envelope) lies inside the stuck rule's own floor: before this fix, the first
-    stuck call tripped the backstop and the turn was stopped without ever being redirected."""
+def test_edits_that_bring_back_the_same_failure_are_redirected_then_reported():
+    """Each edit is a change, but the same failure after it is the loop: an edit takes half a
+    point off, the failure adds one. At 'aggressive' (4 points) the redirect comes at the 7th
+    such pair, and the notice after as many again -- new failures, in the same episode. The
+    small envelope (4 calls) plays no part: length is not a signal."""
     from tokeneconomizer import loopguard as guard
     thr = guard.scaled_thresholds("aggressive")
     fail = ("FAIL: test_floats (tests.test_calc.TestAdd)\nTraceback (most recent call last):\n"
@@ -1258,7 +1260,7 @@ def test_a_small_envelopes_backstop_never_preempts_the_nudge():
                 g.after_nudge()
             else:
                 break
-    assert fired == [(14, "nudge"), (28, "abort")]
+    assert fired == [(15, "nudge"), (29, "abort")]
 
 
 @pytest.mark.parametrize("cmd", ["python tests/runtests.py model_inheritance -v 2",

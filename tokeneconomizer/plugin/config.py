@@ -14,11 +14,16 @@ The defaults:
                                 `toolprune restore` gives it back. "propose" only proposes it,
                                 and writes nothing to the agent's settings until the person
                                 runs `toolprune apply`;
-  * loopguard   = "nudge"    -- a turn that shows signs of looping is put to a judge, a model
-                                called through the agent's own CLI, and redirected mid-turn only
-                                when the judge finds it stuck (the redirect written by that
-                                model), at most once per prompt-turn; a turn still stuck after it
-                                gets a notice to the person, saying how to stop it. The plugin
+  * loopguard   = "nudge"    -- a turn that stops making progress (repeated failures, unchanged
+                                retries, re-reads: `loopguard.progress`; never its length alone)
+                                is put to a judge, a model called through the agent's own CLI,
+                                once the repository's usual turns are learned, and redirected
+                                mid-turn unless the judge finds it productive (the redirect
+                                written by that model), once per stuck episode; a turn stuck
+                                again after it, with new failures, gets a notice to the person,
+                                saying how to stop it. A known long task opts out: the
+                                environment variable TOKENECONOMIZER_LONG_TASK=1, or
+                                `[long-task]` in a prompt (that turn only). The plugin
                                 never stops a turn itself. "stop", which used to stop a headless
                                 turn on Claude Code and Pi, is still read, and acts as "nudge"
                                 with a warning. Every model call the plugin makes is charged to
@@ -42,7 +47,7 @@ person can tune by hand:
                                    before `auto` writes a deny list (0: at once), so that no
                                    conversation resumed with a warm prompt cache loses it;
   * loopguard_aggr              -- the guard's threshold preset;
-  * loopguard_nudges            -- redirects per prompt-turn before the guard only notifies;
+  * loopguard_nudges            -- redirects per stuck episode before the guard only notifies;
   * loopguard.<name>            -- one guard threshold, pinned over the preset and over what the
                                    repository's history learned (LOOPGUARD_KEYS);
   * repomap, repomap_tokens, repomap_python, repomap_timeout -- the opt-in repository map;
@@ -132,6 +137,12 @@ LOOPGUARD_KEYS = {
     "judge_confidence": (float, 0.0, 1.0, "the judge's confidence needed to redirect"),
     "gate_min_turns": (int, 1, None, "tool calls before the judge is consulted"),
     "gate_error_outputs": (int, 1, None, "failing results that wake the judge without a repeat"),
+    "stuck_score": (float, 0.5, None, "no-progress points that make a turn stuck (a repeated "
+                                      "failure or a failing unchanged retry is 1)"),
+    "no_progress_window": (int, 1, None, "calls without progress that, in a long turn, count "
+                                         "as stuck"),
+    "no_progress_cap": (int, 1, None, "tool calls before a turn that long can count as stuck "
+                                      "for lack of progress alone"),
 }
 
 

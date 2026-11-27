@@ -40,6 +40,12 @@ DEFAULT_THRESHOLDS = {
     # strict heuristic DECISION used only in the no-judge fallback).
     "gate_min_turns": 18,        # don't wake the judge before the loop has had time to form
     "gate_error_outputs": 8,     # OR: a lot of errors even without an exact repeat
+    # ---- the live guard (`turn.TurnGuard`, `progress.ProgressTracker`): stuck means no
+    # progress. The keys above drive the benchmark harness's cascade; the plugin reads only
+    # these three, `judge_confidence` and the envelope keys.
+    "stuck_score": 6.0,          # no-progress points that make a turn stuck
+    "no_progress_window": 30,    # the soft cap: this many calls in a row without progress ...
+    "no_progress_cap": 250,      # ... in a turn at least this long
 }
 
 
@@ -55,13 +61,14 @@ SPIRAL_LEVELS = {
         "judge_confidence": 0.85, "envelope_margin": 1.5, "backstop_mult": 3.5,
         "stagnation": 0.30, "gate_min_turns": 24, "min_turns": 28,
         "edit_churn": 5, "error_outputs": 8, "envelope_min_samples": 7,
+        "stuck_score": 8.0,
     },
     "default": {},   # verbatim DEFAULT_THRESHOLDS — reproduces pre-knob behavior exactly
     "aggressive": {
         "judge_confidence": 0.55, "envelope_margin": 1.0, "backstop_mult": 1.8,
         "stagnation": 0.12, "gate_min_turns": 12, "min_turns": 14,
         "edit_churn": 3, "error_outputs": 4, "envelope_min_samples": 3,
-        "nudge_on_ambiguous": True,
+        "nudge_on_ambiguous": True, "stuck_score": 4.0,
     },
 }
 

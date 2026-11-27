@@ -175,9 +175,9 @@ def test_more_redirects_are_given_before_the_notice_when_asked_for(env, repo):
     assert len(nudges) == 2 and notice is not None and notice > nudges[-1]
 
 
-def test_a_higher_min_turns_holds_the_guard_back(env, repo):
+def test_a_higher_stuck_score_holds_the_guard_back(env, repo):
     _warm(env, repo)
-    outs = _turn(dict(env, TE_SPIRAL_THRESHOLDS='{"min_turns": 80}'), repo, "s", "stuck",
+    outs = _turn(dict(env, TE_SPIRAL_THRESHOLDS='{"stuck_score": 80}'), repo, "s", "stuck",
                  stuck_calls(40))
     assert all(o == {} for o in outs)                    # default thresholds nudge this turn
 

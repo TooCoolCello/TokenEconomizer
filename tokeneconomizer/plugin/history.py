@@ -261,7 +261,7 @@ def replay_envelope(ctx, transcript_path):
                 m = _EXIT_RE.search(result[:400])
                 code = int(m.group(1)) if m else None
             guard.fold(name, args if isinstance(args, dict) else {}, result, code,
-                       envelope=None, thr=thr, judge=None)
+                       envelope=None, thr=thr, judge=None, act=False)
         normal = not trace.claude_turn_interrupted(turn) and (
             following is not None or trace.claude_turn_answered(turn))
         if guard.cum_turns and normal:

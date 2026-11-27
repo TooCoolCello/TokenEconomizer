@@ -281,9 +281,11 @@ def _first(outs, pred):
     return next((i for i, o in enumerate(outs) if pred(o)), None)
 
 
-def test_cold_start_never_intervenes(env, repo):
+def test_cold_start_acts_on_the_turn_alone(env, repo):
+    """Stuck means no progress, not longer than this repository's usual turn: a repository whose
+    turns are not learned yet is guarded by the progress rule alone, without the judge."""
     outs = _turn(env, repo, "s", "p0", stuck_calls(40))
-    assert all(o == {} for o in outs)                 # no envelope learned: resolve-safe
+    assert _first(outs, lambda o: "hookSpecificOutput" in o) is not None
 
 
 def test_warm_guard_nudges_then_only_notifies_in_an_interactive_session(env, repo):
@@ -422,20 +424,20 @@ def _redirects(outs):
 
 
 def test_the_judge_decides_every_redirect_but_the_backstops(env, repo, monkeypatch):
-    """With the guard on, a turn that shows signs of looping goes to the judge, and only a
-    confident `stuck` redirects it; a `productive` verdict spares it, and only the backstop --
-    far past the usual turn AND the strict stall pattern, which the judge cannot veto -- still
-    acts. The rule alone, as the guard ran without a judge, redirected this turn at call 12."""
-    _warm(env, repo)                                   # usual turn: 8 calls, envelope 10
+    """With the guard on, a turn that stops making progress goes to the judge, and a confident
+    `stuck` redirects it; a `productive` verdict spares it, and only the backstop -- twice the
+    no-progress score, which the judge cannot veto -- still acts (here at call 12: an identical
+    edit and the identical failure, 2.5 points a pair against 2 x 6)."""
+    _warm(env, repo)
     seen = []
     _fake_judges(monkeypatch, seen, stuck=False)
     spared = _turn(env, repo, "s", "spared", stuck_calls(40))
     first = _redirects(spared)
-    assert seen and first and first[0] + 1 >= 25       # the backstop: 2.5 x the envelope
+    assert seen and first and first[0] + 1 >= 12
     _fake_judges(monkeypatch, seen, stuck=True)
     judged = _turn(env, repo, "s", "judged", stuck_calls(40))
     first = _redirects(judged)
-    assert first and first[0] + 1 < 25
+    assert first and first[0] + 1 < 12
     assert judged[first[0]]["hookSpecificOutput"]["additionalContext"] == (
         "Read the failing assertion before editing again.")
 
@@ -443,8 +445,8 @@ def test_the_judge_decides_every_redirect_but_the_backstops(env, repo, monkeypat
 def test_the_judge_is_not_asked_before_the_repository_is_learned(env, repo, monkeypatch):
     seen = []
     _fake_judges(monkeypatch, seen)
-    assert all(o == {} for o in _turn(env, repo, "s", "cold", stuck_calls(40)))
-    assert seen == []
+    outs = _turn(env, repo, "s", "cold", stuck_calls(40))
+    assert seen == [] and _redirects(outs)            # the progress rule alone redirects it
 
 
 def test_a_long_turn_with_no_sign_of_trouble_never_wakes_the_judge(env, repo, monkeypatch):
@@ -465,7 +467,7 @@ def test_while_model_calls_are_paused_only_the_backstop_redirects(env, repo, mon
     monkeypatch.setattr(sidecall, "paused", lambda host, root=None: {"at": 1.0})
     outs = _turn(env, repo, "s", "stuck", stuck_calls(40))
     first = _redirects(outs)
-    assert seen == [] and first and first[0] + 1 >= 25
+    assert seen == [] and first and first[0] + 1 >= 12  # twice the no-progress score
 
 
 def _warm(env, repo):
@@ -1543,7 +1545,7 @@ def test_an_answer_to_a_failed_call_names_the_failure_event(env, repo):
     call(env, dict(base, hook_event_name="UserPromptSubmit", prompt="go"))
     answered = []
     for k in range(40):
-        if k % 2 == 0:
+        if k % 3 == 0:                                # an edit, then the same failure twice
             p = dict(base, hook_event_name="PostToolUse", tool_name="Edit", tool_response="ok",
                      tool_input={"file_path": "/r/pkg/a.py", "old_string": "x", "new_string": "y"})
         else:

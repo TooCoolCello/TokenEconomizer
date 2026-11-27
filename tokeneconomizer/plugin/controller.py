@@ -33,6 +33,10 @@ from .hosts import merge_outputs
 from .paths import ensure_launcher
 
 TURN_HISTORY = 200
+# A known long task opts out of the loop guard's warnings: for every turn while this variable
+# is set in the agent's environment, or for one turn whose prompt carries the marker.
+LONG_TASK_ENV = "TOKENECONOMIZER_LONG_TASK"
+LONG_TASK_MARKER = "[long-task]"
 
 
 class LiveController:
@@ -298,7 +302,10 @@ class LiveController:
             # A turn still open here never reached Stop -- the person interrupted it. Its
             # outcome is unknown, so it is recorded but does not feed the envelope.
             self._close_turn(s, stopped_normally=False)
-            s["turn"] = loopguard.TurnGuard(turn_key=self.host.turn_key(self.p)).to_dict()
+            g = loopguard.TurnGuard(turn_key=self.host.turn_key(self.p))
+            # A known long task opts its turn out: watched, never warned.
+            g.long_task = LONG_TASK_MARKER in str(self.p.get("prompt") or "").lower()
+            s["turn"] = g.to_dict()
         self._save(s)
         return merge_outputs(*outputs) if outputs else {}
 
@@ -348,19 +355,19 @@ class LiveController:
                                       overrides=self.cfg.loopguard_thresholds)
         envelope = tracker.envelope
         thr = loopguard.thresholds(tracker, self.cfg.loopguard_thresholds)
-        # The judge is woken only by a sign of trouble -- a repeated failure, or dense errors --
-        # once a turn has run `min_turns` calls; never merely because the turn outran this
-        # repository's usual length, which interactive turns do all the time (the experiments'
-        # agents ran under a turn cap, hence their envelope gate).
-        thr = dict(thr, gate_over_envelope=False,
-                   gate_min_turns=max(thr["gate_min_turns"], thr["min_turns"]))
+        # The judge is asked only once the turn has stopped making progress (`progress`), never
+        # because it outran this repository's usual length, which interactive turns do all the
+        # time (the experiments' agents ran under a turn cap, hence their envelope gate).
+        if str(self.ctx.env.get(LONG_TASK_ENV) or "").strip().lower() in ("1", "true", "yes",
+                                                                          "on"):
+            g.long_task = True
         decision = g.fold(name, args, text, code, envelope=envelope, thr=thr,
                           judge=self._judge(thr, envelope),
                           nudge_budget=self.cfg.loopguard_nudges)
         out = {}
         if decision:
             action, reason = decision
-            short = reason.split(":")[0]
+            what = g.progress.summary()
             if action == "nudge":
                 body = g.nudge_body(envelope)
                 g.after_nudge()
@@ -369,8 +376,7 @@ class LiveController:
                 if not self.cfg.shadow:
                     out = merge_outputs(
                         self.host.context(event, body),
-                        self.host.notice(f"TokenEconomizer nudged this turn ({short}): the "
-                                         f"same failure kept recurring."))
+                        self.host.notice(f"TokenEconomizer nudged this turn: {what}."))
             elif action == "abort" and not g.abort_delivered:
                 # Still stuck after the redirect. The plugin never stops a turn itself -- the
                 # agents' hooks cannot all do it, and the person decides -- so the last rung is
@@ -382,7 +388,7 @@ class LiveController:
                 if not self.cfg.shadow:
                     headless = self.ctx.is_headless(self.host.transcript(self.p))
                     text = (f"TokenEconomizer: this turn still looks stuck after a redirect "
-                            f"({short}, {g.cum_turns} tool calls). {self.host.stop_hint(headless)}")
+                            f"({what}). {self.host.stop_hint(headless)}")
                     out = self.host.notice(text)
                     if self.host.relays_notices:
                         # Where the agent keeps hook messages out of the person's view, the

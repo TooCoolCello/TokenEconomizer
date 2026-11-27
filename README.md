@@ -57,11 +57,12 @@ mechanisms:
   over *s* sessions of any length (*p* = 10, *m* = 2, *s* = 5), is left out of the next sessions
   through the agent's own settings. One command brings it back.
 - **Failure-loop intervention (the loop guard): step in when a turn is stuck.** When a turn (the
-  agent's work on one prompt) keeps hitting the same failures, a judge model checks whether it is
-  stuck. If the judge is at least *c* sure (*c* = 0.7), the agent gets a redirect (a short note,
-  added to its context, to try another approach), at most *r* times per turn (*r* = 1). If the
-  turn is still stuck after that, TokenEconomizer tells you how to stop it; it never stops a turn
-  itself.
+  agent's work on one prompt) stops making progress (the same failures repeating, the same call
+  retried with nothing changed; never its length alone), a judge model checks whether it is
+  stuck. Unless the judge finds it productive, the agent gets a redirect (a short note, added to
+  its context, to try another approach), at most *r* times per stuck episode (*r* = 1). If new
+  failures show it is still stuck after that, TokenEconomizer tells you how to stop it; it never
+  stops a turn itself.
 
 TokenEconomizer is a plugin for **Claude Code**, **Codex**, the **GitHub Copilot CLI** and **Pi**,
 with experimental support for **opencode**, **Cursor Agent** and **Hermes Agent**. Each italic
@@ -291,10 +292,12 @@ are these settings:
 | *m* | `toolprune_min_sessions` | 2 | sessions those prompts must span |
 | *s* | `toolprune_sessions` | 5 | or this many sessions, of any length |
 | *q* | `toolprune_quiet_minutes` | 60 | minutes your sessions here must be idle before a deny list is written |
-| *e* | `loopguard.envelope_min_samples` | 5 | turns here that ended well (no failing check after the last edit) before the loop guard acts |
-| *c* | `loopguard.judge_confidence` | 0.7 | how sure the judge must be that a turn is stuck |
-| *r* | `loopguard_nudges` | 1 | redirects per turn before the guard only tells you |
-| *b* | `loopguard.backstop_mult` | 2.5 | how many times its usual length a churning turn may run before it is redirected without the judge |
+| *u* | `loopguard.stuck_score` | 6 | no-progress points that make a turn stuck (a repeated failure is 1) |
+| *e* | `loopguard.envelope_min_samples` | 5 | turns here that ended well (no failing check after the last edit) before the judge is asked |
+| *c* | `loopguard.judge_confidence` | 0.7 | how sure a judge that calls a turn stuck must be |
+| *r* | `loopguard_nudges` | 1 | redirects per stuck episode before the guard only tells you |
+| *n* | `loopguard.no_progress_cap` | 250 | calls a turn must run before a long stretch without progress alone counts as stuck |
+| *w* | `loopguard.no_progress_window` | 30 | the length of that stretch |
 
 Change them with `config set`, shown here in Claude Code's form (other agents type it as in
 [Everyday commands](#everyday-commands)):
@@ -360,15 +363,25 @@ how the package fits together.
 
 ### When a turn gets stuck
 
-The loop guard first learns how long a turn in this repository usually runs: it waits until *e*
-turns here have ended well, on their own and with no failing check after the last edit. After
-that, a turn that shows signs of looping (the same failures repeating, or errors piling up) goes
-to the judge. One case is redirected without the judge: a turn that runs past *b* times the usual
-length while churning the same edits through the same failures. If a turn is still stuck after its
-redirects, you see one line that ends with how to stop it:
+The loop guard calls a turn stuck when it stops making progress, however long it runs. Each call
+counts for or against it. Progress: a file written or changed, a commit, a publish or upload, a
+test or build that passes, a call to something new or one that answers something new. Stuck: the
+same failure again with nothing but edits in between, the same call failing the same way again,
+the same call answering the same with nothing gained since (half), re-reading what has not
+changed (half). Progress takes points off, and real progress (anything but a new target or an
+edit) clears them and ends the episode. At *u* points the turn is stuck; the call count only
+counts past *n* calls, when the last *w* made no progress at all.
 
-> TokenEconomizer: this turn still looks stuck after a redirect (judge-stuck@0.82, 46 tool
-> calls). Press Esc to interrupt it.
+Once *e* turns here have ended well (on their own, with no failing check after the last edit), a
+stuck turn goes to the judge first, which may spare it; at twice *u* it is redirected without the
+judge. Each stuck episode gets one redirect; if new failures push it back over *u*, you see one
+line that ends with how to stop it:
+
+> TokenEconomizer: this turn still looks stuck after a redirect (repeated failure x6, unchanged
+> retry x5, no progress in the last 9 call(s)). Press Esc to interrupt it.
+
+A known long task opts out: start the agent with `TOKENECONOMIZER_LONG_TASK=1`, or put
+`[long-task]` in a prompt (that turn only). The guard still watches, and never warns.
 
 Where that line appears, and how to stop the turn, in the terminal UI and in a headless run
 (`claude -p`, `codex exec`, `copilot -p`, `pi -p`, `opencode run`, `hermes -z`):

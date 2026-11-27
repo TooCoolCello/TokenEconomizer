@@ -22,24 +22,31 @@ the hooks run) and `plugin/` (the packaging for each agent). To install and use 
 
 `te fold` runs the **same classes the experiments ran** over the finished session's log:
 `PrefixStage` (with micro-skills on, the free envfacts layer under the proposer) and
-`ToolingStage` (evidence pruning). The loop guard (`loopguard.TurnGuard`) is the benchmark
-harness's `NudgeGuard` control flow — `SpiralState.update`, `assess_abort`, `is_stuck`,
-`nudge_text`, the cumulative backstop — one tool call at a time. None of the thresholds were
-re-tuned. Three things it adds:
+`ToolingStage` (evidence pruning). The loop guard (`loopguard.TurnGuard`) folds each call into
+the benchmark harness's `SpiralState` (what the judge reads and the envelope learns), but it
+decides with its own rule: **stuck means no progress, not many calls** (`loopguard.progress`).
+The harness's cascade (`assess_abort`, `is_stuck`, the cumulative backstop) read length as a
+symptom — the judge's digest told it how many times the usual length a turn had run, and its
+backstop was a multiple of that length — and long, productive interactive turns (a 132-call
+design pass writing files, uploading assets and publishing versions) were redirected and then
+reported as stuck. Each call now counts for progress (a file written or changed, a commit, a
+publish or upload, a passing test or build, a new target or a new answer) or against it (the same
+failure again with only edits in between, the same call failing the same way, the same answer
+with nothing gained since, a re-read of what has not changed); the call count matters only past
+`no_progress_cap` calls with no progress in the last `no_progress_window`. A stuck episode gets
+`loopguard_nudges` redirects, and the notice needs new failures after them; progress ends the
+episode. The judge is asked once the score says stuck (and the repository has an envelope) and
+may spare the turn, except at twice the score. `TOKENECONOMIZER_LONG_TASK=1`, or `[long-task]` in
+a prompt, opts out. `tests/test_loopguard_replay.py` replays that design pass (silent) and a build
+failing the same way six times (redirected). Three more things it adds:
 
 * It counts **edits made through the shell**: `sed -i`, `perl -pi`, a redirect or `tee` into a
   source file, an inline Python script that writes a file back, `patch`/`git apply`, Codex's
   `apply_patch <<'PATCH'`. The loop
   state counts only edit tools, and agents that edit through Bash then looked as if they had
   edited nothing.
-* **The redirect always comes before the still-stuck notice.** The benchmark ladder checks a
-  hard backstop (a multiple of the learned envelope: 2.5 × at the default level, 1.8 × at
-  `aggressive`) before anything else. With the large envelopes of the benchmark streams, the
-  backstop lay well past the stuck rule's own floor (20 calls at the default level, 14 at
-  `aggressive`), and the redirect came first. An interactive repository learns a small envelope.
-  Its backstop then falls inside that floor, so the first call that counts as stuck has also
-  tripped the backstop, and the turn would get the notice without ever being redirected. Now an
-  unspent redirect goes first, and the notice needs a second stuck segment after it.
+* **The redirect always comes before the still-stuck notice**, including when the backstop
+  (twice the no-progress score, or the soft cap) acts.
 * The **stuck judge and nudge writer run in a detached `te judge` job**, not in
   the hook. The hook starts the job and returns; a later PostToolUse picks up the verdict, with
   the redirect already written. Each job's spend is charged to the ledger when it is spent.
@@ -81,7 +88,7 @@ Every hook fails open: any error becomes an empty output (no change) and a trace
 | Tool removal | `--disallowed-tools` / Codex config at launch | a **deny list**, applied by default once the evidence forms it and the repository's sessions have been idle longer than a prompt cache lives (§3), and announced at the next session start (`toolprune=propose` waits for approval instead), written to the repository's own settings file — tools in `.claude/settings.local.json`, Codex capability packages in `.codex/config.toml`, Copilot MCP servers in `.github/copilot/settings.local.json` — effective from the **next** session | The plugin launches nothing. A session keeps the tools it started with, but a conversation resumed after a change sends the new ones, re-writing its cached prefix, hence the idle wait. Each agent's file can express a different unit (§3) |
 | Pruning candidates | `toolprune.tools.INAPPLICABLE_TOOLS` — orchestration, Q&A, plan mode, web — "inapplicable by construction" for a sealed headless task | nothing is inapplicable by construction; only **evidence** (never used, and unused over `toolprune_evidence` prompts (10) across at least `toolprune_min_sessions` sessions (2), or over `toolprune_sessions` sessions (5)) proposes a tool, and a person's tools — AskUserQuestion, plan mode, sub-agents, the web — are protected | A person asks questions, plans and browses in a real session. A deny rule the plugin wrote for a tool that has since become protected is given back at the next fold |
 | Network | every arm, baseline included, carries an answer-key guard — a `PreToolUse` hook and an `/etc/hosts` block refuse the benchmarks' upstream sources — and drops the web tools | **no guard**: no `PreToolUse` hook (on Pi, no `tool_call` handler), no blocked command or host; the web tools stay | A benchmark's answer is a fetch away. A real session has no answer key, and the web is part of the work |
-| Who decides a turn is stuck | in the guard's arms, the trace judge, woken by the rule gate or by a turn past the envelope (the agents ran under a turn cap); without a judge, the strict rule | **always the judge** when the guard is on, woken only by a sign of trouble (a repeated failure, or dense errors) after `min_turns` calls, and never before the repository has an envelope; a `productive` or ambiguous verdict spares the turn (at the `aggressive` preset an ambiguous one past the envelope gets the redirect). The hard backstop (far past the envelope AND the strict stall rule) still acts without it. While the agent's model calls are paused, the judge gives no verdict and only the backstop acts | The rule alone redirected turns that had found their cause and were working around it (§5); interactive turns outrun a small envelope all the time, so the envelope alone wakes nothing |
+| Who decides a turn is stuck | in the guard's arms, the trace judge, woken by the rule gate or by a turn past the envelope (the agents ran under a turn cap); without a judge, the strict rule | **the progress rule** (`loopguard.progress`): stuck means no progress, however many calls; once the repository has an envelope, the judge is asked whenever the rule says stuck, and a `productive` verdict, or a `stuck` one under `judge_confidence`, spares the turn (an ambiguous one leaves it to the rule). At twice the rule's score, or past `no_progress_cap` calls with no progress in the last `no_progress_window`, it acts without the judge, which is also all that acts while the agent's model calls are paused | The judge, told how many times the usual length a turn had run, called long productive turns stuck (a 132-call design pass, redirected at 63 calls and reported at 95); the rule alone redirected turns that had found their cause and were working around it (§5), which the progress rule counts as moving on |
 | Redirect | kill the agent, resume it with a continuation prompt | a mid-turn reminder attached to the tool result | Different intervention, so its effect is not inherited from the experiments |
 | Still stuck after the redirect | terminal abort, in autonomous runs | a one-line **notice** to the person, ending with how to stop the turn on that agent and in that mode (§3); the plugin never stops a turn, and `loopguard: stop` is read as `nudge` | Not every agent's hooks can stop a turn (Codex and Copilot ignore `continue: false`), and the person decides: the benchmark guard's own design note says "interactive callers should map it to a hand-off" |
 | Micro-skills' reading | a domain vocabulary per benchmark (Python/git, Node/web); the proposer's digest counts edited Python files, lists test invocations and flags Python import errors, and its prompt leads with the test command | **generic**, whatever the repository: every ecosystem's interpreters, package tools and test runners at once, builds and checks (`make`, `tsc`, `npm run build`, `cargo check`, ...) as their own intent, every edited file, and a language-neutral digest (failing commands with a normalized error line, paths relative to the repository) and prompt, with tests one topic among several. `vocabulary=python-git` or `node-web` selects an experiment's | A person's repository may be in any language, or several; the experiments keep the paper's reading (its prompt is pinned by a test) |

@@ -530,17 +530,20 @@ repository is not used by Codex there), while settings are shared by every agent
   `toolprune restore` gives the tools back. A settings file the plugin creates is added to
   `.git/info/exclude`. Each checkout keeps its own settings file: a repository's clones share what
   was learned, and each gets the list when one of its own sessions ends.
-- **Loop guard.** Quiet on normal turns, and idle until `loopguard.envelope_min_samples` turns in
-  a repository (5 by default) have ended well: on their own, with no failing check after the last
-  edit. After that, a turn that keeps hitting the same failures, or piles up errors, after
-  `loopguard.min_turns` tool calls is put to a judge model. Only a "stuck" verdict with confidence
-  `loopguard.judge_confidence` (0.7) or more attaches a redirect (written by that model) to a tool
-  result (at the `aggressive` preset, an ambiguous verdict past the envelope also does), at most
-  `loopguard_nudges` (1) per turn; if the turn is still stuck after that, a one-line notice tells
-  you how to stop it. A long turn with no sign of looping is never judged. A turn past
-  `loopguard.backstop_mult` (2.5) times the repository's usual length that also keeps churning
-  edits through the same failures is redirected even if the judge disagrees. The plugin never
-  stops a turn itself. Where the notice appears, and how to stop the turn, on each agent and in
+- **Loop guard.** Quiet on normal turns. Once `loopguard.envelope_min_samples` turns in a
+  repository (5 by default) have ended well (on their own, with no failing check after the last
+  edit), a judge model is asked before any redirect. Stuck means no progress, not many tool calls: a turn that
+  keeps failing the same way, retries the same call with nothing changed, or re-reads what has
+  not changed, without writing files, committing, publishing, passing a check or reaching
+  anything new, reaches `loopguard.stuck_score` (6) points. Unless the judge finds it productive
+  (or calls it stuck with less than `loopguard.judge_confidence`, 0.7), it gets a redirect
+  attached to a tool result, `loopguard_nudges` (1) per stuck episode; at twice the score it is
+  redirected even if the judge disagrees, and before the repository is learned the score alone
+  decides. If new failures show the turn is still stuck after the redirect, a one-line notice
+  tells you how to stop it. Length alone counts only past `loopguard.no_progress_cap` (250) calls
+  with no progress in the last `loopguard.no_progress_window` (30). A known long task opts out:
+  `TOKENECONOMIZER_LONG_TASK=1` in the agent's environment, or `[long-task]` in a prompt. The
+  plugin never stops a turn itself. Where the notice appears, and how to stop the turn, on each agent and in
   each mode: [When a turn gets stuck](../README.md#when-a-turn-gets-stuck).
 - **Cost.** `status` shows each session's tokens, priced after it ends, and the plugin's own
   overhead: the loop guard's judge, and micro-skills' proposer when it is on.
@@ -662,6 +665,9 @@ of the preset. A value you set with `loopguard.<name>` wins over both. Defaults 
 | `judge_confidence` | 0.85 | 0.7 | 0.55 | how sure the judge must be that a turn is stuck |
 | `gate_min_turns` | 24 | 18 | 12 | tool calls before the judge is asked (never fewer than `min_turns`) |
 | `gate_error_outputs` | 8 | 8 | 8 | failing results that ask the judge without a repeated failure |
+| `stuck_score` | 8 | 6 | 4 | no-progress points that make a turn stuck (a repeated failure is 1); the plugin decides by this, `judge_confidence` and the `envelope_*` keys, and the other keys above drive only the benchmark harness |
+| `no_progress_cap` | 250 | 250 | 250 | tool calls before a turn can count as stuck for lack of progress alone |
+| `no_progress_window` | 30 | 30 | 30 | calls without progress that make such a long turn stuck |
 
 **Repository map** (off by default; see [Repository map](#repository-map)):
 
