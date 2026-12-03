@@ -20,7 +20,12 @@ from .jsonl import lines as _lines
 
 _CLAUDE_KEYS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
                 "output_tokens")
+# The part of `cache_creation_input_tokens` written to the 1-hour cache, which Anthropic bills
+# at 2x input where the 5-minute cache is 1.25x. A message's usage splits its cache writes in
+# `cache_creation: {ephemeral_5m_input_tokens, ephemeral_1h_input_tokens}`.
+_CLAUDE_1H = "cache_creation_1h_input_tokens"
 CONVERSATION = ("assistant", "user")
+SYNTHETIC_MODEL = "<synthetic>"     # the model of an entry Claude Code wrote, not a model's reply
 
 
 def claude_calls(lines):
@@ -32,6 +37,8 @@ def claude_calls(lines):
         try:
             ev = json.loads(line)
         except Exception:
+            continue
+        if not isinstance(ev, dict):
             continue
         if ev.get("type", "assistant") not in CONVERSATION:
             continue
@@ -53,8 +60,8 @@ def claude_calls(lines):
                 tid = b.get("tool_use_id")
                 c = b.get("content")
                 if isinstance(c, list):
-                    c = " ".join(x.get("text", "") for x in c
-                                 if isinstance(x, dict))
+                    c = "\n".join(x.get("text", "") for x in c
+                                  if isinstance(x, dict))
                 results[tid] = (c if isinstance(c, str) else "",
                                 not b.get("is_error", False))
     for tid in order:
@@ -81,15 +88,40 @@ def _is_prompt(ev):
                                                                 "[Request interrupted"))
 
 
+def _is_notification(ev):
+    """Is this entry Claude Code telling the model that a background task finished? It starts a
+    turn, as a prompt does, but nobody typed it (2.1.317: `origin.kind` "task-notification")."""
+    origin = ev.get("origin")
+    return isinstance(origin, dict) and origin.get("kind") == "task-notification"
+
+
+def _is_local_command_caveat(ev):
+    """Is this the meta entry Claude Code writes before a local command it runs itself
+    (`/context`, `/usage`, `/clear`, ...)? The command's own entry is its child, and the
+    model never sees it (2.1.325: "was run directly in Claude Code, not sent to you")."""
+    if ev.get("type") != "user" or not ev.get("isMeta"):
+        return False
+    content = (ev.get("message") or {}).get("content")
+    return isinstance(content, str) and content.startswith("<local-command-caveat>")
+
+
 def claude_prompt_count(transcript_path):
-    """How many prompts the person gave a Claude Code session (`_is_prompt`)."""
+    """How many prompts the person gave a Claude Code session (`_is_prompt`, less the
+    background-task notifications and the local commands Claude Code ran itself)."""
     n = 0
+    caveats = set()
     for line in _lines(transcript_path):
         try:
             ev = json.loads(line)
         except ValueError:
             continue
-        n += isinstance(ev, dict) and _is_prompt(ev)
+        if not isinstance(ev, dict):
+            continue
+        if _is_local_command_caveat(ev) and isinstance(ev.get("uuid"), str):
+            caveats.add(ev["uuid"])
+        parent = ev.get("parentUuid")
+        n += (_is_prompt(ev) and not _is_notification(ev)
+              and not (isinstance(parent, str) and parent in caveats))
     return n
 
 
@@ -277,11 +309,26 @@ def claude_subagent_files(transcript_path):
     return sorted(glob.glob(os.path.join(stem, "subagents", "*.jsonl")))
 
 
+def _cache_write_1h(usage, counts):
+    """A message's 1-hour cache-write tokens, never more than the cache writes it reports: the
+    split is a breakdown of that total, and a notice with no usage of its own can carry one."""
+    split = usage.get("cache_creation")
+    if not isinstance(split, dict):
+        return 0
+    try:
+        n = int(split.get("ephemeral_1h_input_tokens") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(n, counts["cache_creation_input_tokens"]))
+
+
 def claude_session_usage(transcript_path, include_subagents=True):
     """Token breakdown of a Claude Code session, de-duplicated by assistant message id.
 
-    Returns the four breakdown fields `pricing.effective_tokens` reads, plus `model` (the most
-    used one), `requests` (distinct assistant messages carrying usage) and `files` read."""
+    Returns the four breakdown fields `pricing.effective_tokens` reads and the 1-hour share of
+    the cache writes (`cache_creation_1h_input_tokens`), plus `model` (the most used one),
+    `requests` (distinct assistant messages carrying usage, less the `<synthetic>` ones Claude
+    Code writes itself) and `files` read."""
     files = [transcript_path] + (claude_subagent_files(transcript_path)
                                  if include_subagents else [])
     by_id, models, anon = {}, {}, 0
@@ -293,11 +340,15 @@ def claude_session_usage(transcript_path, include_subagents=True):
                 ev = json.loads(line)
             except ValueError:
                 continue
-            if ev.get("type") != "assistant":
+            if not isinstance(ev, dict) or ev.get("type") != "assistant":
                 continue
             msg = ev.get("message") or {}
             usage = msg.get("usage")
             if not isinstance(usage, dict):
+                continue
+            # Claude Code writes its own notices (an API error, "No response requested.") as
+            # assistant entries of model `<synthetic>` with zero usage: no request was made.
+            if msg.get("model") == SYNTHETIC_MODEL:
                 continue
             mid = msg.get("id")
             if not mid:
@@ -305,10 +356,11 @@ def claude_session_usage(transcript_path, include_subagents=True):
                 mid = f"anon-{path}-{anon}"
             # Later entries of the same message carry the final counts; keep the last.
             by_id[mid] = {k: int(usage.get(k) or 0) for k in _CLAUDE_KEYS}
+            by_id[mid][_CLAUDE_1H] = _cache_write_1h(usage, by_id[mid])
             model = msg.get("model")
             if model:
                 models[model] = models.get(model, 0) + 1
-    out = {k: sum(u[k] for u in by_id.values()) for k in _CLAUDE_KEYS}
+    out = {k: sum(u[k] for u in by_id.values()) for k in (*_CLAUDE_KEYS, _CLAUDE_1H)}
     out["requests"] = len(by_id)
     out["model"] = max(models, key=models.get) if models else None
     out["files"] = len([f for f in files if os.path.exists(f)])

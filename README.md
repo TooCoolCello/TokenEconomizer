@@ -23,7 +23,12 @@
   <a href="https://tokeneconomizer.github.io"><img src="https://img.shields.io/badge/project-page-2f6fb0.svg" alt="Project page"></a>
   <a href="https://x.com/aaron_jli/status/2114797313613053952"><img src="https://img.shields.io/badge/X-post-000000.svg?logo=x&logoColor=white" alt="X post"></a>
   <img src="https://img.shields.io/badge/python-3.10%2B-3776ab.svg" alt="Python 3.10+">
-  <img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="Apache 2.0 license">
+  <img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT license">
+</p>
+
+<p align="center">
+  <a href="https://trendshift.io/repositories/315380"><img src="https://trendshift.io/api/badge/trendshift/repositories/315380/daily?language=Python" alt="#1 Python repository of the day on Trendshift" width="250" height="55"></a>
+  <a href="https://trendshift.io/repositories/315380"><img src="https://trendshift.io/api/badge/trendshift/repositories/315380/weekly?language=Python" alt="#10 Python repository of the week on Trendshift" width="250" height="55"></a>
 </p>
 
 <p align="center">
@@ -65,7 +70,8 @@ mechanisms:
   stops a turn itself.
 
 TokenEconomizer is a plugin for **Claude Code**, **Codex**, the **GitHub Copilot CLI** and **Pi**,
-with experimental support for **opencode**, **Cursor Agent** and **Hermes Agent**. Each italic
+with experimental support for **opencode**, **Cursor Agent**, **Grok Build**, **Hermes Agent**,
+the **Antigravity CLI** and **Factory Droid**. Each italic
 letter above is a setting, shown with its default ([Settings](#settings)), and each mechanism can be turned on or
 off. The plugin announces each action in one line, and if any part of it fails, your session
 carries on as if it were not installed. Its model calls (the fact proposer, and the judge with the
@@ -142,6 +148,11 @@ Start `codex`, choose **Trust and continue** for the folder, then at **Hooks nee
 choose **Trust all and continue**. The hooks take effect from your next Codex session, so quit
 (`/exit`), start `codex` again, and check with `$tokeneconomizer:status`.
 
+**GitHub Copilot in VS Code**
+
+See [VS Code setup](plugin/README.md#github-copilot-in-vs-code) to install from the editor
+with the **Copilot** session target, without GitHub CLI or standalone Copilot CLI.
+
 **Copilot CLI**
 
 ```sh
@@ -162,6 +173,24 @@ pi install git:github.com/microsoft/TokenEconomizer
 
 Start `pi` and run `/te status`.
 
+**Factory Droid** (experimental; micro-skills, the loop guard and session cost, not tool pruning)
+
+```sh
+git clone https://github.com/microsoft/TokenEconomizer.git
+cd TokenEconomizer
+python scripts/build_plugin.py --droid
+droid plugin marketplace add "$PWD/dist/tokeneconomizer-droid"
+droid plugin install tokeneconomizer@tokeneconomizer-droid --scope user
+```
+
+Start a new Droid session (its hooks are snapshotted at startup) and run
+`/tokeneconomizer-status`. Droid keeps each session's token usage in a settings file beside its
+log, so folded sessions are priced like any other host's. Its TUI has no persistent per-tool
+setting, so tool pruning stays off; and because `droid exec` writes a session log of its own,
+micro-skills' paid proposer and the loop guard's judge stay off until `droid_sidecall` is on
+(when on, they may use only Droid's read-only `Read` tool).
+See **[`docs/DROID.md`](docs/DROID.md)** for what works and how to import earlier sessions.
+
 **Cursor Agent** (experimental)
 
 ```sh
@@ -176,6 +205,37 @@ hook events locally and reports session cost as unavailable. Cursor support is m
 only: on Windows, Cursor runs hook commands through PowerShell, and this plugin's launcher is a
 POSIX shell script.
 
+**Grok Build** (experimental)
+
+```sh
+git clone https://github.com/microsoft/TokenEconomizer.git
+grok plugin marketplace add "$PWD/TokenEconomizer"
+grok plugin install tokeneconomizer --trust
+```
+
+Grok runs Claude Code plugins, so this is the Claude Code plugin: grok loads `plugin/hooks/hooks.json`
+and TokenEconomizer recognises the grok session in the hook payload. (If you already installed it
+for Claude Code, grok reads `~/.claude/plugins` and runs it in your sessions; this version reads
+those as grok sessions.) Micro-skills and the loop guard only; tool pruning is not available.
+Confirm `tokeneconomizer` is enabled in `grok plugin list`, start `grok`, and check with
+`~/.tokeneconomizer/bin/te --host grok status`.
+The learned facts arrive with the session's first tool call, not at its start
+([its limits](plugin/README.md#grok-build)).
+
+**Antigravity CLI** (`agy`; experimental; micro-skills' LLM-free facts only)
+
+```sh
+python scripts/build_plugin.py --out dist/marketplace
+agy plugin install dist/marketplace/tokeneconomizer
+```
+
+Start `agy` and send a prompt in a repository, then check with
+`~/.tokeneconomizer/bin/te --host antigravity status` (on Windows, `<plugin>\scripts\te.cmd --host antigravity status`, run in the repository; `<plugin>` is the folder above `scripts\te_bootstrap.py` in `%USERPROFILE%\.tokeneconomizer\bin\te.json`, which the first session writes). `agy` has no plugin commands, so the
+plugin's commands run from a terminal. The plugin makes no model call through `agy`, which has no
+option that runs a prompt with every tool off, so the paid proposer and the loop guard are off
+and tool pruning is not available. Works across Windows, macOS, and Linux with native Windows batch launchers (`scripts\te-hook.cmd`, `scripts\te.cmd`). Tested on `agy` 1.5.1 and 1.5.2 on Windows 11, macOS, and Linux.
+See [its limits](plugin/README.md#antigravity-cli).
+
 **opencode** (experimental)
 
 ```sh
@@ -184,6 +244,7 @@ mkdir -p ~/.config/opencode/plugins
 ln -s "$PWD/TokenEconomizer/plugin/opencode/tokeneconomizer.ts" ~/.config/opencode/plugins/
 ```
 
+The one file serves both generations: opencode 1.x reads its `server` entry, 2.x its `setup`.
 Start `opencode` and send a prompt, then check in the repository with
 `~/.tokeneconomizer/bin/te --host opencode status`. opencode has no plugin commands, so the
 plugin's commands run from a terminal.
@@ -211,7 +272,9 @@ To update:
 | Agent | Update |
 |---|---|
 | Claude Code, Copilot CLI, opencode | `git pull` in the clone |
+| Factory Droid | `git pull` in the clone, then the `build_plugin.py --droid` and install lines again |
 | Hermes Agent | `git pull` in the clone, then `hermes gateway restart` |
+| Antigravity CLI | build the bundle again and `agy plugin install` it |
 | Codex | `git pull` in the clone, then the `codex plugin add` line again |
 | Pi | `pi update --extensions` |
 
@@ -222,13 +285,16 @@ uninstalling, using Copilot with your own model key, and troubleshooting.
 
 | Agent | Supported | Older versions |
 |---|---|---|
-| Claude Code | 2.1.300 to 2.1.310 | not supported |
-| Codex | 0.153.1 to 0.164.0 | not supported |
-| Copilot CLI | 1.0.83 to 1.0.102 | not supported |
-| Pi | 1.2.0 to 1.3.0 | 0.99.x: load the extension by path (below) |
-| Cursor Agent (experimental) | 3.24.9, macOS and Linux (below) | not tested |
+| Claude Code | 2.1.300 to 2.1.329 | not supported |
+| Codex | 0.153.1 to 0.171.0 | not supported |
+| Copilot CLI | 1.0.83 to 1.0.114 | not supported |
+| Pi | 1.2.0 to 1.5.2 | 0.99.x: load the extension by path (below) |
+| Cursor Agent (experimental) | 3.24.9 and cursor-agent 2026.11.05, macOS and Linux (below) | not tested |
+| Grok Build (experimental) | 1.0.70 | not tested |
 | opencode (experimental) | 1.19.5 and 2.2.0 | not tested |
 | Hermes Agent (experimental) | 0.22.5 | not tested |
+| Antigravity CLI (experimental) | agy 1.5.1 and 1.5.2, Windows 11, macOS and Linux | not tested |
+| Factory Droid (experimental) | 0.233.0, macOS (below) | not tested |
 
 The commands above were tested on the oldest and newest version in each range; newer versions
 have not been tested yet.
@@ -239,14 +305,32 @@ have not been tested yet.
   full path; `git pull` in the clone updates it.
 - **opencode** support is experimental: it was tested on 1.19.5 and 2.2.0 only, and not in the
   2.x terminal UI.
-- **Cursor Agent** support is experimental. Cursor 3.24.9 loaded the local plugin, but hook delivery
-  from a live Agent session has not yet been verified.
+- **Cursor Agent** support is experimental. Cursor 3.24.9 loaded the local plugin. On
+  `cursor-agent` 2026.11.05, `cursor-agent --trust -p` delivered `sessionStart`, `postToolUse`,
+  `afterShellExecution` and `sessionEnd`, but not `beforeSubmitPrompt` or `stop`; context returned
+  from `sessionStart` and `postToolUse` reached the model. Prompts are then counted from Cursor's
+  own transcript and a run that ends as completed closes its turn. Session usage stays unavailable,
+  and the interactive TUI has not been tested.
+- **Grok Build** support is experimental: it was verified on 1.0.70 only, against its documented
+  hook contract and live hook payloads. Learned facts reach the model with the session's first tool
+  call, and tool pruning is not available. See [its limits](plugin/README.md#grok-build).
+- **Antigravity CLI** support is experimental: it was tested against agy 1.5.1 and 1.5.2 on Windows 11,
+  macOS, and Linux. It was written against agy's hook contract and transcript format, which are not a
+  public interface, and only micro-skills' LLM-free facts are supported: the plugin makes no model call
+  through `agy`. See [its limits](plugin/README.md#antigravity-cli).
 - **Hermes Agent** support is experimental: it was tested on 0.22.5 only, with a scripted local
   model and one free real model, on the classic CLI and one-shot runs only. Micro-skills and a
   redirect reaching a real model are verified there; the still-stuck notice reaching a person is
   not. Its other surfaces (the Ink TUI, the Desktop app, messaging platforms, cron) and
   subagents are ignored, and tool pruning is not available. See
   [its limits](plugin/README.md#hermes-agent).
+- **Factory Droid** support is experimental: it was tested on 0.233.0 only, on macOS. Droid
+  documents the hook contract this adapter uses, and the plugin's own hook output is covered by
+  tests; a learned fact reaching a live Droid model was verified on 2026-11-05 (a new session
+  received the 793-character block as `hookSpecificOutput.additionalContext` and the model
+  repeated it). Droid's TUI has no persistent per-tool setting (Factory issue #65), so tool
+  pruning is not available; its session logs are read for micro-skills and the loop guard, and
+  priced from the usage Droid writes beside each log. See [its notes](docs/DROID.md).
 
 ### Everyday commands
 
@@ -260,14 +344,17 @@ commands. They have the same names on every agent; only the way you type them di
 | Pi | `/te <command>` |
 | opencode | from a terminal: `~/.tokeneconomizer/bin/te --host opencode <command>` |
 | Cursor Agent | from a terminal: `~/.tokeneconomizer/bin/te --host cursor <command>` |
+| Grok Build | from a terminal: `~/.tokeneconomizer/bin/te --host grok <command>` |
 | Hermes Agent | from a terminal: `~/.tokeneconomizer/bin/te --host hermes <command>` |
+| Antigravity CLI | from a terminal: `~/.tokeneconomizer/bin/te --host antigravity <command>` (on Windows: `<plugin>\scripts\te.cmd --host antigravity <command>`, in the repository) |
+| Factory Droid | `/tokeneconomizer-<command>` (e.g. `/tokeneconomizer-status`) |
 | a terminal, in the repository | `~/.tokeneconomizer/bin/te <command>` |
 
 | Command | What it does |
 |---|---|
 | `status` | what it learned and did here, and what your sessions cost |
 | `microskills` | the facts it injects, and those still forming |
-| `toolprune` | the tools it left out, and the evidence (not on Pi, opencode or Hermes Agent) |
+| `toolprune` | the tools it left out, and the evidence (not on Pi, opencode, Hermes Agent, the Antigravity CLI or Factory Droid) |
 | `toolprune restore` | give them back; they will not be removed again |
 | `config` | every setting in effect |
 | `config set microskills=on` | turn a mechanism on (or `=off`) in this repository; add `--global` for every repository |
@@ -281,7 +368,11 @@ Inside an agent, a command costs one model turn; from a terminal it is free. The
 Tool pruning and the loop guard are on by default; with these defaults, the plugin calls a model
 only when a turn shows signs of looping: the judge, and the redirect it writes if it finds the
 turn stuck. Micro-skills is off by default, because its proposer adds model calls and how much it
-saves depends on the repository and the work you do there. Each mechanism has its own switch
+saves depends on the repository and the work you do there. What each of these calls reads, how
+often it runs and which model it uses are listed under
+[Model calls](plugin/README.md#model-calls-and-api-keys). On macOS 27, `local_model=fm` runs the
+judge on Apple's on-device model instead ([On-device side calls](plugin/README.md#on-device-side-calls-macos));
+it is off by default. Each mechanism has its own switch
 (`microskills`, `toolprune`, `loopguard`) that takes `on` or `off`, and the italic letters above
 are these settings:
 
@@ -298,6 +389,7 @@ are these settings:
 | *r* | `loopguard_nudges` | 1 | redirects per stuck episode before the guard only tells you |
 | *n* | `loopguard.no_progress_cap` | 250 | calls a turn must run before a long stretch without progress alone counts as stuck |
 | *w* | `loopguard.no_progress_window` | 30 | the length of that stretch |
+| | `droid_sidecall` | off | on Droid, allow the plugin's own model calls, which run `droid exec` |
 
 Change them with `config set`, shown here in Claude Code's form (other agents type it as in
 [Everyday commands](#everyday-commands)):
@@ -308,6 +400,12 @@ Change them with `config set`, shown here in Claude Code's form (other agents ty
 /tokeneconomizer:config set toolprune_evidence=20          # p = 20: wait for twenty unused prompts
 /tokeneconomizer:config set loopguard_nudges=2             # r = 2: redirect twice before telling you
 ```
+
+On Droid, the plugin's own calls run `droid exec`, which writes a session log of its own, so
+they stay off until `config set droid_sidecall=on` (`TE_DROID_SIDECALL=1` does the same from a
+terminal). When on, they run with `--only-tools Read`, so `Read` is the only tool they may use.
+With them off, `microskills=envfacts` still learns and the loop guard keeps its rule-based
+backstop; only the paid fact proposer and the judge wait.
 
 Tool pruning counts prompts so that long sessions weigh more, and requires *m* sessions so that a
 single session never decides alone. It writes the deny list only once your sessions in the
@@ -347,8 +445,11 @@ what it can leave out differs:
 | Copilot CLI | whole MCP servers | `.github/copilot/settings.local.json` |
 | Pi | nothing (Pi loads only four tools) | — |
 | Cursor Agent | nothing yet | — |
+| Grok Build | nothing yet | — |
 | opencode | nothing yet | — |
 | Hermes Agent | nothing yet | — |
+| Antigravity CLI | nothing yet | — |
+| Factory Droid | nothing (no persistent per-tool setting in the TUI) | — |
 
 Tool pruning adds only its own entries and never touches deny rules you wrote; a settings file it
 creates is kept out of git (`.git/info/exclude`). On Claude Code, the session-start line that says
@@ -394,6 +495,7 @@ Where that line appears, and how to stop the turn, in the terminal UI and in a h
 | Pi | as a notification | Esc | on stderr | Ctrl+C |
 | opencode | as a notification | Esc | on stderr | Ctrl+C |
 | Hermes Agent | in the model's reply | Ctrl+C | in the final reply | Ctrl+C |
+| Factory Droid | in the model's reply | Interrupt the agent | in the final reply | Ctrl+C |
 
 - **Claude Code** shows a plugin's own lines only in its detailed transcript (Ctrl+O), so the
   plugin asks Claude to repeat this one in its reply; the model may word it differently or leave
@@ -417,12 +519,12 @@ agent's own limits; afterwards, `te status` counts the redirects and "still stuc
 | [`tokeneconomizer/loopguard`](tokeneconomizer/loopguard/) | Failure-loop intervention: the per-call guard and its per-repository envelope |
 | [`tokeneconomizer/trace`](tokeneconomizer/trace/) | Each agent's session log, read into one shape |
 | [`tokeneconomizer/plugin`](tokeneconomizer/plugin/) | The runtime the hooks and the `te` command run |
-| [`plugin`](plugin/) | The installable plugin: manifests, hook files, launchers, slash commands, the Pi extension, the opencode and Hermes plugins |
+| [`plugin`](plugin/) | The installable plugin: manifests, hook files, launchers, slash commands, the Pi extension, the opencode and Hermes plugins, the Droid bundle (`.factory-plugin/`) |
 | [`experiments`](experiments/) | The harness, launchers and task sets behind the paper's results |
-| [`docs`](docs/) | `PLUGIN.md` (design, verified agent behavior) and `ARCHITECTURE.md` (how the package fits together) |
+| [`docs`](docs/) | `PLUGIN.md` (design, verified agent behavior), `ARCHITECTURE.md` (how the package fits together) and `DROID.md` (the Factory Droid adapter) |
 | [`tests`](tests/) | Offline tests for the package and the plugin |
 
-The package is standard-library only. Run the tests with `python -m pytest tests` (add
+The package is standard-library only and needs Python 3.10 or later. Run the tests with `python -m pytest tests` (add
 `experiments/tests` for the benchmark side), and build a self-contained plugin bundle with
 `python3 scripts/build_plugin.py --out dist/marketplace`.
 
@@ -451,4 +553,4 @@ result. It is not part of the installed plugin; the two share only `tokeneconomi
 
 ## License
 
-Apache 2.0; see [`LICENSE`](LICENSE).
+[`MIT LICENSE`](LICENSE).
